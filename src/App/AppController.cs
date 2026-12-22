@@ -1,0 +1,982 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Globalization;
+using System.Linq;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Forms;
+using System.Windows.Threading;
+using Microsoft.Win32;
+using DeadlineWidget.Models;
+using DeadlineWidget.Services;
+using DeadlineWidget.UI.Pet;
+using DeadlineWidget.UI.Windows;
+using Application = System.Windows.Application;
+
+namespace DeadlineWidget.App
+{
+    public enum ActiveWindowMode
+    {
+        Hidden,
+        Widget,
+        Pet
+    }
+
+    public class AppController
+    {
+        private readonly DataStore _store;
+        private readonly NotificationService _notifier;
+        private readonly DispatcherTimer _masterTimer;
+        private readonly DispatcherTimer _idleCompactTimer;
+        private readonly DispatcherTimer _undoTimer;
+
+        private string _pendingUndoMessage = null;
+        private Action _pendingUndoRestore = null;
+        private Action _pendingUndoDiscard = null;
+
+        public bool HasPendingUndo { get { return _pendingUndoRestore != null; } }
+        public string PendingUndoMessage { get { return _pendingUndoMessage ?? ""; } }
+        public event Action UndoStateChanged;
+
+        private WidgetWindow _widgetWindow;
+        private PetWindow _petWindow;
+        private NotifyIcon _trayIcon;
+        private Icon _currentTrayIconObj;
+        private PetMood _lastTrayMood = (PetMood)(-1);
+        private string _lastTrayTip = null;
+        private DateTime _celebrateUntil = DateTime.MinValue;
+        private PetMood? _previewMood = null;
+        private PetUrgencyLevel? _previewUrgency = null;
+        private DateTime _previewUntil = DateTime.MinValue;
+        private ActiveWindowMode _mode = ActiveWindowMode.Hidden;
+        private int _lastTickMinute = -1;
+        private int _lastTickVersion = -1;
+        private int _masterIntervalSec = 5;
+
+        public AppConfig Config { get; private set; }
+        public List<DeadlineItem> Deadlines { get; private set; }
+        public PomodoroService Pomodoro { get; private set; }
+        public bool IsShuttingDown { get; private set; }
+        public int DataVersion { get; private set; }
+
+        public AppController(string appBaseDir)
+        {
+            _store = new DataStore(appBaseDir);
+            Config = _store.LoadConfig();
+            Deadlines = _store.LoadDeadlines();
+            SeedSavedTagsFromDeadlines();
+            _notifier = new NotificationService(this);
+            Pomodoro = new PomodoroService(this);
+            Pomodoro.StateChanged += OnPomodoroStateChanged;
+            Pomodoro.TickUpdated += OnPomodoroTickUpdated;
+            DataVersion = 1;
+
+            _masterTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+            _masterTimer.Tick += delegate { OnMasterTick(); };
+
+            _undoTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+            _undoTimer.Tick += delegate
+            {
+                _undoTimer.Stop();
+                DismissUndo();
+            };
+
+            // Gentle one-shot idle memory compaction (fires ONLY after 10s of inactivity -> zero click lag!)
+            // Releases full multi-frame GIF animation cache whenever PetWindow isn't visible!
+            _idleCompactTimer = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromSeconds(10) };
+            _idleCompactTimer.Tick += delegate
+            {
+                _idleCompactTimer.Stop();
+                if (IsShuttingDown) return;
+                bool petVisible = (_petWindow != null && _petWindow.IsVisible);
+                if (!petVisible)
+                {
+                    GifPetService.ClearCache();
+                    Win32Service.CompactIdleMemory();
+                }
+                else
+                {
+                    // While Pet is actively animating, run non-blocking GC only (keep active GIF frames warm in RAM -> zero stutter!)
+                    GC.Collect(2, GCCollectionMode.Optimized, false);
+                }
+            };
+
+            // Automatically pause Pet animation when Windows screen is locked (0% CPU overnight!)
+            try { SystemEvents.SessionSwitch += OnSessionSwitch; } catch { }
+        }
+
+        private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+        {
+            if (IsShuttingDown) return;
+            bool locked = (e.Reason == SessionSwitchReason.SessionLock || e.Reason == SessionSwitchReason.ConsoleDisconnect);
+            bool unlocked = (e.Reason == SessionSwitchReason.SessionUnlock || e.Reason == SessionSwitchReason.ConsoleConnect);
+            if (!locked && !unlocked) return;
+            RunOnUi(delegate
+            {
+                if (_petWindow != null)
+                    _petWindow.SetSessionLocked(locked);
+                if (locked)
+                    Win32Service.CompactIdleMemory();
+            });
+        }
+
+        private WidgetWindow EnsureWidgetWindow()
+        {
+            if (_widgetWindow == null)
+                _widgetWindow = new WidgetWindow(this);
+            return _widgetWindow;
+        }
+
+        private PetWindow EnsurePetWindow()
+        {
+            if (_petWindow == null)
+                _petWindow = new PetWindow(this);
+            return _petWindow;
+        }
+
+        private void ScheduleIdleCompact()
+        {
+            if (IsShuttingDown) return;
+            _idleCompactTimer.Stop();
+            _idleCompactTimer.Start();
+        }
+
+        public void Start()
+        {
+            // Show active window FIRST (lazy-creating only what's needed for instant startup!)
+            if (Config.startAsPet)
+                ShowPetMode();
+            else
+                ShowWidgetMode(false);
+
+            // Defer Tray Icon setup right after first frame paints so window opens noticeably faster
+            if (Application.Current != null)
+            {
+                Application.Current.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, (Action)delegate
+                {
+                    if (!IsShuttingDown)
+                    {
+                        SetupTrayIcon();
+                        UpdateTrayIcon();
+                    }
+                });
+            }
+            else
+            {
+                SetupTrayIcon();
+                UpdateTrayIcon();
+            }
+
+            _masterTimer.Start();
+            ScheduleIdleCompact();
+
+            var initTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.5) };
+            initTimer.Tick += delegate
+            {
+                initTimer.Stop();
+                if (!IsShuttingDown)
+                {
+                    _notifier.CheckAndNotify(Deadlines, DateTime.Now);
+                    RefreshAllVisuals();
+                }
+            };
+            initTimer.Start();
+        }
+
+        // Strict single-window activation: brings Widget to front cleanly from Tray, Pet, or 2nd launch
+        public void BringToFront()
+        {
+            if (IsShuttingDown) return;
+            ShowWidgetMode(_mode == ActiveWindowMode.Pet);
+        }
+
+        public void ShowWidgetMode(bool fromPet)
+        {
+            if (IsShuttingDown) return;
+
+            Rect petRect = Rect.Empty;
+            if (_petWindow != null && _petWindow.IsVisible)
+            {
+                Win32Service.SyncWpfPositionFromWin32(_petWindow);
+                double pw = _petWindow.ActualWidth > 10 ? _petWindow.ActualWidth : 100;
+                double ph = _petWindow.ActualHeight > 10 ? _petWindow.ActualHeight : 110;
+                petRect = new Rect(_petWindow.Left, _petWindow.Top, pw, ph);
+                _petWindow.Hide();
+            }
+
+            var w = EnsureWidgetWindow();
+            w.EnsureReadyForShow();
+            if (fromPet && !petRect.IsEmpty)
+                w.PositionAtPet(petRect);
+
+            _mode = ActiveWindowMode.Widget;
+
+            bool keepTopmost = Config.widgetPinMode == "topmost";
+            Win32Service.ForceBringToFront(w, keepTopmost);
+            if (fromPet && !petRect.IsEmpty)
+            {
+                // Re-anchor once WPF finishes measuring actual rendered width/height (e.g. first show or zoomed window)
+                w.UpdateLayout();
+                w.PositionAtPet(petRect);
+            }
+            else
+            {
+                Win32Service.ClampAndSnapWindow(w, false, 10);
+            }
+            ScheduleIdleCompact();
+        }
+
+        public void ShowWidgetAndAdd()
+        {
+            ShowWidgetMode(_mode == ActiveWindowMode.Pet);
+            if (_widgetWindow != null)
+            {
+                _widgetWindow.OpenAddForm();
+                Win32Service.ForceBringToFront(_widgetWindow, Config.widgetPinMode == "topmost");
+            }
+        }
+
+        public void ShowWidgetSettings()
+        {
+            ShowWidgetMode(_mode == ActiveWindowMode.Pet);
+            if (_widgetWindow != null)
+            {
+                _widgetWindow.OpenSettingsView();
+                Win32Service.ForceBringToFront(_widgetWindow, Config.widgetPinMode == "topmost");
+            }
+        }
+
+        public void ShowPetMode()
+        {
+            if (IsShuttingDown) return;
+
+            Rect widgetRect = Rect.Empty;
+            if (_widgetWindow != null && _widgetWindow.IsVisible)
+            {
+                widgetRect = _widgetWindow.GetCurrentRect();
+                _widgetWindow.Hide();
+            }
+
+            var p = EnsurePetWindow();
+            p.PositionNearWidget(widgetRect);
+            RefreshPet();
+            _mode = ActiveWindowMode.Pet;
+
+            if (!p.IsVisible)
+                p.Show();
+            p.Topmost = Config.petTopmost;
+            ScheduleIdleCompact();
+        }
+
+        public void HideAll()
+        {
+            if (_widgetWindow != null && _widgetWindow.IsVisible)
+                _widgetWindow.Hide();
+            if (_petWindow != null && _petWindow.IsVisible)
+                _petWindow.Hide();
+            _mode = ActiveWindowMode.Hidden;
+            ScheduleIdleCompact();
+        }
+
+        public PetMood GetEffectiveMood(DateTime now, out DeadlineItem nearest)
+        {
+            PetMood baseMood = DeadlineAnalyzer.ComputeMood(Deadlines, now, out nearest);
+            if (_previewMood.HasValue && DateTime.UtcNow < _previewUntil)
+                return _previewMood.Value;
+            if (_previewMood.HasValue)
+            {
+                _previewMood = null;
+                _previewUrgency = null;
+            }
+            if (DateTime.UtcNow < _celebrateUntil)
+                return PetMood.Celebrate;
+            if (Pomodoro != null && Pomodoro.State == PomodoroState.Working && baseMood == PetMood.Chill)
+                return PetMood.Focused;
+            if (Pomodoro != null && Pomodoro.State == PomodoroState.Break && baseMood != PetMood.Alert)
+                return PetMood.Celebrate;
+            return baseMood;
+        }
+
+        public PetUrgencyLevel GetEffectiveUrgencyLevel(DateTime now)
+        {
+            if (_previewUrgency.HasValue && DateTime.UtcNow < _previewUntil)
+                return _previewUrgency.Value;
+            if (_previewUrgency.HasValue)
+                _previewUrgency = null;
+            if (DateTime.UtcNow < _celebrateUntil)
+                return PetUrgencyLevel.Normal;
+            return DeadlineAnalyzer.ComputeUrgencyLevel(Deadlines, now);
+        }
+
+        public PetMood? ActivePreviewMood
+        {
+            get { return (_previewMood.HasValue && DateTime.UtcNow < _previewUntil) ? _previewMood : null; }
+        }
+
+        public PetUrgencyLevel? ActivePreviewUrgency
+        {
+            get { return (_previewUrgency.HasValue && DateTime.UtcNow < _previewUntil) ? _previewUrgency : null; }
+        }
+
+        public void SetPreviewPetState(PetMood? mood, PetUrgencyLevel? urgencyLevel)
+        {
+            if (mood.HasValue)
+            {
+                _previewMood = mood.Value;
+                _previewUrgency = urgencyLevel;
+                _previewUntil = DateTime.UtcNow.AddSeconds(12);
+                var clearTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(12.2) };
+                clearTimer.Tick += delegate
+                {
+                    clearTimer.Stop();
+                    if (!IsShuttingDown && DateTime.UtcNow >= _previewUntil)
+                    {
+                        _previewMood = null;
+                        _previewUrgency = null;
+                        DataVersion++;
+                        RefreshAllVisuals();
+                    }
+                };
+                clearTimer.Start();
+            }
+            else
+            {
+                _previewMood = null;
+                _previewUrgency = null;
+                _previewUntil = DateTime.MinValue;
+            }
+            DataVersion++;
+            RefreshAllVisuals();
+        }
+
+        public void AddDeadline(string title, string dueStr, string tag, int priority, string note, string tagColor = "", List<SubTaskItem> subTasks = null)
+        {
+            var item = new DeadlineItem
+            {
+                id = Guid.NewGuid().ToString(),
+                title = title,
+                due = dueStr,
+                tag = tag ?? "",
+                tagColor = tagColor ?? "",
+                priority = priority,
+                note = note ?? "",
+                completed = false,
+                subTasks = CloneSubTasks(subTasks)
+            };
+            _notifier.InitializeMilestonesForNewDeadline(item, DateTime.Now);
+            Deadlines.Add(item);
+            RememberSubjectTag(item.tag, item.tagColor);
+            SaveDeadlines();
+            RefreshAllVisuals();
+        }
+
+        public void UpdateDeadline(string id, string title, string dueStr, string tag, int priority, string note, string tagColor = "", List<SubTaskItem> subTasks = null)
+        {
+            var it = Deadlines.FirstOrDefault(x => x.id == id);
+            if (it == null) return;
+
+            bool dueChanged = it.due != dueStr;
+            it.title = title;
+            it.due = dueStr;
+            it.tag = tag ?? "";
+            it.tagColor = tagColor ?? "";
+            it.priority = priority;
+            it.note = note ?? "";
+            if (subTasks != null)
+                it.subTasks = CloneSubTasks(subTasks);
+            if (dueChanged)
+                _notifier.InitializeMilestonesForNewDeadline(it, DateTime.Now);
+            RememberSubjectTag(it.tag, it.tagColor);
+            SaveDeadlines();
+            RefreshAllVisuals();
+        }
+
+        public void ToggleSubTask(string deadlineId, int subTaskIndex)
+        {
+            var it = Deadlines.FirstOrDefault(x => x.id == deadlineId);
+            if (it == null || it.subTasks == null || subTaskIndex < 0 || subTaskIndex >= it.subTasks.Count)
+                return;
+            it.subTasks[subTaskIndex].done = !it.subTasks[subTaskIndex].done;
+            SaveDeadlines();
+            RefreshAllVisuals();
+        }
+
+        private static List<SubTaskItem> CloneSubTasks(List<SubTaskItem> src)
+        {
+            var copy = new List<SubTaskItem>();
+            if (src == null) return copy;
+            for (int i = 0; i < src.Count; i++)
+            {
+                var st = src[i];
+                if (st == null || string.IsNullOrWhiteSpace(st.text)) continue;
+                copy.Add(new SubTaskItem(st.text.Trim(), st.done));
+            }
+            return copy;
+        }
+
+        private void SeedSavedTagsFromDeadlines()
+        {
+            if (Config.savedTags == null) Config.savedTags = new List<SavedSubjectTag>();
+            bool added = false;
+            for (int i = 0; i < Deadlines.Count; i++)
+            {
+                var d = Deadlines[i];
+                if (d == null || string.IsNullOrWhiteSpace(d.tag)) continue;
+                string norm = d.tag.Trim();
+                bool exists = Config.savedTags.Any(t => t != null && string.Equals(t.name, norm, StringComparison.OrdinalIgnoreCase));
+                if (!exists)
+                {
+                    Config.savedTags.Add(new SavedSubjectTag { name = norm, color = d.tagColor ?? "" });
+                    added = true;
+                }
+            }
+            if (added) _store.SaveConfig(Config);
+        }
+
+        public void RememberSubjectTag(string tagName, string tagColor)
+        {
+            if (string.IsNullOrWhiteSpace(tagName)) return;
+            string norm = tagName.Trim();
+            if (Config.savedTags == null) Config.savedTags = new List<SavedSubjectTag>();
+            var existing = Config.savedTags.FirstOrDefault(t => t != null && string.Equals(t.name, norm, StringComparison.OrdinalIgnoreCase));
+            if (existing != null)
+            {
+                existing.name = norm;
+                if (!string.IsNullOrWhiteSpace(tagColor))
+                    existing.color = tagColor;
+            }
+            else
+            {
+                Config.savedTags.Add(new SavedSubjectTag { name = norm, color = tagColor ?? "" });
+            }
+            SaveConfig();
+        }
+
+        public void RegisterUndo(string description, Action restoreAction, Action onDiscard = null)
+        {
+            if (restoreAction == null) return;
+            FlushPendingUndoDiscard();
+
+            _pendingUndoMessage = description ?? "Đã xóa mục";
+            _pendingUndoRestore = restoreAction;
+            _pendingUndoDiscard = onDiscard;
+
+            _undoTimer.Stop();
+            _undoTimer.Start();
+            RaiseUndoStateChanged();
+        }
+
+        public void PerformUndo()
+        {
+            Action restore = _pendingUndoRestore;
+            if (restore == null) return;
+
+            _undoTimer.Stop();
+            _pendingUndoMessage = null;
+            _pendingUndoRestore = null;
+            _pendingUndoDiscard = null;
+            RaiseUndoStateChanged();
+
+            try { restore(); } catch { }
+        }
+
+        public void DismissUndo()
+        {
+            _undoTimer.Stop();
+            if (_pendingUndoRestore == null && _pendingUndoDiscard == null) return;
+            FlushPendingUndoDiscard();
+            _pendingUndoMessage = null;
+            _pendingUndoRestore = null;
+            RaiseUndoStateChanged();
+        }
+
+        public void PauseUndoTimer(bool pause)
+        {
+            if (_pendingUndoRestore == null) return;
+            if (pause) _undoTimer.Stop();
+            else _undoTimer.Start();
+        }
+
+        private void FlushPendingUndoDiscard()
+        {
+            Action discard = _pendingUndoDiscard;
+            _pendingUndoDiscard = null;
+            if (discard != null)
+            {
+                try { discard(); } catch { }
+            }
+        }
+
+        private void RaiseUndoStateChanged()
+        {
+            Action h = UndoStateChanged;
+            if (h != null) h();
+        }
+
+        private static string TruncateUndoLabel(string text, int maxLen)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return "";
+            string t = text.Trim();
+            if (t.Length <= maxLen) return t;
+            return t.Substring(0, maxLen - 1) + "…";
+        }
+
+        public void RemoveSavedSubjectTag(string tagName)
+        {
+            if (string.IsNullOrWhiteSpace(tagName) || Config.savedTags == null) return;
+            string norm = tagName.Trim();
+            int idx = Config.savedTags.FindIndex(t => t != null && string.Equals(t.name, norm, StringComparison.OrdinalIgnoreCase));
+            if (idx < 0) return;
+
+            SavedSubjectTag removed = Config.savedTags[idx];
+            Config.savedTags.RemoveAt(idx);
+            SaveConfig();
+
+            RegisterUndo(
+                string.Format("Đã xóa nhãn \"{0}\"", TruncateUndoLabel(removed.name, 22)),
+                delegate
+                {
+                    if (Config.savedTags == null) Config.savedTags = new List<SavedSubjectTag>();
+                    int pos = Math.Min(idx, Config.savedTags.Count);
+                    Config.savedTags.Insert(pos, removed);
+                    SaveConfig();
+                    if (_widgetWindow != null && _widgetWindow.IsVisible)
+                        _widgetWindow.RefreshFormSavedTagsIfOpen();
+                });
+        }
+
+        public string FindSavedTagColor(string tagName)
+        {
+            if (string.IsNullOrWhiteSpace(tagName) || Config.savedTags == null) return "";
+            var found = Config.savedTags.FirstOrDefault(t => t != null && string.Equals(t.name, tagName.Trim(), StringComparison.OrdinalIgnoreCase));
+            return found != null ? (found.color ?? "") : "";
+        }
+
+        public void DeleteDeadline(string id)
+        {
+            int idx = Deadlines.FindIndex(x => x != null && x.id == id);
+            if (idx < 0) return;
+            DeadlineItem removed = Deadlines[idx];
+            Deadlines.RemoveAt(idx);
+            if (Pomodoro != null && Pomodoro.IsActive && Pomodoro.ActiveDeadlineId == id)
+                Pomodoro.Stop();
+            SaveDeadlines();
+            RefreshAllVisuals();
+
+            RegisterUndo(
+                string.Format("Đã xóa \"{0}\"", TruncateUndoLabel(removed.title, 26)),
+                delegate
+                {
+                    int pos = Math.Min(idx, Deadlines.Count);
+                    Deadlines.Insert(pos, removed);
+                    SaveDeadlines();
+                    RefreshAllVisuals();
+                });
+        }
+
+        public void MarkCompleted(string id, bool done)
+        {
+            var it = Deadlines.FirstOrDefault(x => x.id == id);
+            if (it == null) return;
+            it.completed = done;
+            it.completedAt = done ? DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : "";
+            it.snoozedUntil = "";
+            SaveDeadlines();
+
+            if (done)
+            {
+                _celebrateUntil = DateTime.UtcNow.AddSeconds(3.5);
+                if (Config.notifySound)
+                    SoundService.PlayDone(Config.soundVolume);
+
+                var endCel = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3.6) };
+                endCel.Tick += delegate
+                {
+                    endCel.Stop();
+                    if (!IsShuttingDown) RefreshAllVisuals();
+                };
+                endCel.Start();
+            }
+            RefreshAllVisuals();
+        }
+
+        public void SnoozeDeadline(string id, int minutes)
+        {
+            var it = Deadlines.FirstOrDefault(x => x.id == id);
+            if (it == null) return;
+            it.snoozedUntil = DateTime.Now.AddMinutes(minutes).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            SaveDeadlines();
+        }
+
+        public void ClearCompleted()
+        {
+            var removed = new List<DeadlineItem>();
+            for (int i = 0; i < Deadlines.Count; i++)
+            {
+                if (Deadlines[i] != null && Deadlines[i].completed)
+                    removed.Add(Deadlines[i]);
+            }
+            if (removed.Count == 0) return;
+
+            Deadlines.RemoveAll(x => x != null && x.completed);
+            SaveDeadlines();
+            RefreshAllVisuals();
+
+            RegisterUndo(
+                string.Format("Đã xóa {0} mục đã xong", removed.Count),
+                delegate
+                {
+                    for (int i = 0; i < removed.Count; i++)
+                        Deadlines.Add(removed[i]);
+                    SaveDeadlines();
+                    RefreshAllVisuals();
+                });
+        }
+
+        public void SetPetStyle(string style)
+        {
+            Config.petStyle = style;
+            if (!style.StartsWith("custom:"))
+                GifPetService.ClearCache();
+            ApplyConfigChanged();
+        }
+
+        public void SaveCustomPet(CustomPetProfile profile, bool selectNow)
+        {
+            if (profile == null) return;
+            if (Config.customPets == null)
+                Config.customPets = new List<CustomPetProfile>();
+
+            if (string.IsNullOrWhiteSpace(profile.id))
+                profile.id = Guid.NewGuid().ToString("N").Substring(0, 8);
+
+            int idx = Config.customPets.FindIndex(x => x != null && x.id == profile.id);
+            if (idx >= 0)
+            {
+                var old = Config.customPets[idx];
+                Config.customPets[idx] = profile;
+                if (old.gifNormal != profile.gifNormal)
+                    GifPetService.DeleteManagedGifIfUnused(old.gifNormal, Config.customPets);
+                if (old.gifAlert != profile.gifAlert)
+                    GifPetService.DeleteManagedGifIfUnused(old.gifAlert, Config.customPets);
+                if (old.gif30m != profile.gif30m)
+                    GifPetService.DeleteManagedGifIfUnused(old.gif30m, Config.customPets);
+                if (old.gif15m != profile.gif15m)
+                    GifPetService.DeleteManagedGifIfUnused(old.gif15m, Config.customPets);
+            }
+            else
+            {
+                Config.customPets.Add(profile);
+            }
+
+            if (selectNow)
+                Config.petStyle = "custom:" + profile.id;
+
+            ApplyConfigChanged();
+        }
+
+        public void DeleteCustomPet(string petId)
+        {
+            if (string.IsNullOrWhiteSpace(petId) || Config.customPets == null) return;
+            int idx = Config.customPets.FindIndex(x => x != null && x.id == petId);
+            if (idx < 0) return;
+            var target = Config.customPets[idx];
+            string prevPetStyle = Config.petStyle;
+
+            Config.customPets.RemoveAt(idx);
+            if (Config.petStyle == "custom:" + petId)
+                Config.petStyle = "cat";
+
+            ApplyConfigChanged();
+
+            RegisterUndo(
+                string.Format("Đã xóa Pet \"{0}\"", TruncateUndoLabel(target.name, 20)),
+                delegate
+                {
+                    if (Config.customPets == null) Config.customPets = new List<CustomPetProfile>();
+                    int pos = Math.Min(idx, Config.customPets.Count);
+                    Config.customPets.Insert(pos, target);
+                    Config.petStyle = prevPetStyle;
+                    ApplyConfigChanged();
+                },
+                delegate
+                {
+                    GifPetService.DeleteManagedGifIfUnused(target.gifNormal, Config.customPets);
+                    GifPetService.DeleteManagedGifIfUnused(target.gifAlert, Config.customPets);
+                    GifPetService.DeleteManagedGifIfUnused(target.gif30m, Config.customPets);
+                    GifPetService.DeleteManagedGifIfUnused(target.gif15m, Config.customPets);
+                });
+        }
+
+        public void PreviewVolumeSound()
+        {
+            if (Config.soundVolume > 0.005)
+                SoundService.PlayNotification(false, Config.soundVolume);
+        }
+
+        public void ApplyConfigChanged()
+        {
+            SaveConfig();
+            if (_widgetWindow != null)
+            {
+                if (_widgetWindow.IsVisible)
+                    _widgetWindow.RebuildView();
+                else
+                    Win32Service.ApplyPinMode(_widgetWindow, Config.widgetPinMode);
+            }
+            RefreshPet();
+        }
+
+        public void SetAutoStart(bool enable)
+        {
+            string exePath = Assembly.GetExecutingAssembly().Location;
+            Win32Service.SetAutoStart(enable, exePath);
+        }
+
+        public void TestNotification(string stateKey)
+        {
+            _notifier.ShowTestNotification(stateKey);
+        }
+
+        public void SaveDeadlines()
+        {
+            DataVersion++;
+            _store.SaveDeadlines(Deadlines);
+        }
+
+        public void SaveConfig()
+        {
+            DataVersion++;
+            _store.SaveConfig(Config);
+        }
+
+        private void OnMasterTick()
+        {
+            if (IsShuttingDown) return;
+            DateTime now = DateTime.Now;
+            _notifier.CheckAndNotify(Deadlines, now);
+
+            // Adaptive master tick: 2s precision when any deadline <= 65 min or snoozed, 10s when calm (saves 5x CPU wakeups!)
+            UpdateAdaptiveMasterInterval(now);
+
+            // Skip UI work completely if neither the minute nor data version changed!
+            int minuteKey = now.Year * 1000000 + now.DayOfYear * 1440 + now.Hour * 60 + now.Minute;
+            if (minuteKey == _lastTickMinute && DataVersion == _lastTickVersion)
+                return;
+            _lastTickMinute = minuteKey;
+            _lastTickVersion = DataVersion;
+
+            RefreshAllVisuals();
+        }
+
+        private void UpdateAdaptiveMasterInterval(DateTime now)
+        {
+            bool needsFastCheck = false;
+            for (int i = 0; i < Deadlines.Count; i++)
+            {
+                var d = Deadlines[i];
+                if (d == null || d.completed) continue;
+                if (!string.IsNullOrEmpty(d.snoozedUntil))
+                {
+                    needsFastCheck = true;
+                    break;
+                }
+                double rem = (d.GetDueDate() - now).TotalMinutes;
+                if (rem <= 65.0 && rem >= -2.0)
+                {
+                    needsFastCheck = true;
+                    break;
+                }
+            }
+            int targetSec = needsFastCheck ? 2 : 10;
+            if (targetSec != _masterIntervalSec)
+            {
+                _masterIntervalSec = targetSec;
+                _masterTimer.Interval = TimeSpan.FromSeconds(targetSec);
+            }
+        }
+
+        private void OnPomodoroStateChanged()
+        {
+            if (IsShuttingDown) return;
+            if (_widgetWindow != null && _widgetWindow.IsVisible)
+                _widgetWindow.RefreshPomodoroBar(true);
+            if (_petWindow != null && _petWindow.IsVisible)
+                RefreshPet();
+            UpdateTrayIcon();
+        }
+
+        private void OnPomodoroTickUpdated()
+        {
+            if (IsShuttingDown) return;
+            if (_widgetWindow != null && _widgetWindow.IsVisible)
+                _widgetWindow.RefreshPomodoroBar(false);
+            if (_petWindow != null && _petWindow.IsVisible)
+                _petWindow.UpdatePomodoroPill();
+        }
+
+        private void RefreshAllVisuals()
+        {
+            if (_widgetWindow != null && _widgetWindow.IsVisible)
+                _widgetWindow.RefreshListOnly();
+            if (_petWindow != null && _petWindow.IsVisible)
+                RefreshPet();
+            UpdateTrayIcon();
+        }
+
+        private void RefreshPet()
+        {
+            if (_petWindow == null) return;
+            DateTime now = DateTime.Now;
+            DeadlineItem nearest;
+            PetMood mood = GetEffectiveMood(now, out nearest);
+            PetUrgencyLevel urgLevel = GetEffectiveUrgencyLevel(now);
+            int activeCount = DeadlineAnalyzer.CountActive(Deadlines);
+            _petWindow.RefreshAppearance(mood, urgLevel, nearest, activeCount);
+        }
+
+        private void RunOnUi(Action action)
+        {
+            if (IsShuttingDown || Application.Current == null) return;
+            Application.Current.Dispatcher.BeginInvoke(DispatcherPriority.Normal, action);
+        }
+
+        private void SetupTrayIcon()
+        {
+            _trayIcon = new NotifyIcon { Visible = true, Text = "Deadline Widget" };
+
+            var menu = new ContextMenuStrip();
+            menu.Items.Add("Mở bảng Deadline", null, delegate { RunOnUi(delegate { ShowWidgetMode(false); }); });
+            menu.Items.Add("Thu gọn thành Pet", null, delegate { RunOnUi(delegate { ShowPetMode(); }); });
+            menu.Items.Add("+ Thêm deadline mới", null, delegate { RunOnUi(delegate { ShowWidgetAndAdd(); }); });
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Cài đặt", null, delegate { RunOnUi(delegate { ShowWidgetSettings(); }); });
+            menu.Items.Add("Thử thông báo (tất cả trạng thái)", null, delegate { RunOnUi(delegate { TestNotification("all"); }); });
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Thoát", null, delegate { RunOnUi(delegate { ExitApp(); }); });
+
+            _trayIcon.ContextMenuStrip = menu;
+
+            // Single left-click on Tray icon ALWAYS opens & focuses the Widget smoothly
+            _trayIcon.MouseClick += delegate (object s, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Left)
+                {
+                    RunOnUi(delegate
+                    {
+                        if (_mode == ActiveWindowMode.Widget && _widgetWindow != null && _widgetWindow.IsVisible && _widgetWindow.IsActive)
+                            ShowPetMode();
+                        else
+                            ShowWidgetMode(_mode == ActiveWindowMode.Pet);
+                    });
+                }
+            };
+        }
+
+        private void UpdateTrayIcon()
+        {
+            if (_trayIcon == null) return;
+            DateTime now = DateTime.Now;
+            DeadlineItem nearest;
+            PetMood mood = GetEffectiveMood(now, out nearest);
+
+            if (mood != _lastTrayMood)
+            {
+                _lastTrayMood = mood;
+                Icon newIcon = BuildMonochromeTrayIcon(mood == PetMood.Alert);
+                _trayIcon.Icon = newIcon;
+                if (_currentTrayIconObj != null)
+                {
+                    try { _currentTrayIconObj.Dispose(); } catch { }
+                }
+                _currentTrayIconObj = newIcon;
+            }
+
+            string tip;
+            if (Pomodoro != null && Pomodoro.IsActive)
+            {
+                string phase = Pomodoro.State == PomodoroState.Break ? "Nghỉ"
+                    : (Pomodoro.State == PomodoroState.Paused ? "Tạm dừng" : "Tập trung");
+                tip = string.Format("{0} {1} · {2}", phase, Pomodoro.FormattedTime, Pomodoro.ActiveDeadlineTitle);
+            }
+            else if (nearest == null)
+            {
+                tip = "Deadline Widget · Không có deadline";
+            }
+            else
+            {
+                tip = string.Format("{0} ({1})", nearest.title, nearest.GetShortBadgeText(now));
+            }
+            if (tip.Length > 62) tip = tip.Substring(0, 61) + "…";
+            if (_lastTrayTip != tip)
+            {
+                _lastTrayTip = tip;
+                _trayIcon.Text = tip;
+            }
+        }
+
+        private static Icon BuildMonochromeTrayIcon(bool isAlert)
+        {
+            // Google Blue (#1A73E8) normally, Google Red (#D93025) when alert
+            Color bg = isAlert ? Color.FromArgb(217, 48, 37) : Color.FromArgb(26, 115, 232);
+            using (var bmp = new Bitmap(32, 32))
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                using (var b = new SolidBrush(bg))
+                    g.FillEllipse(b, 2, 2, 28, 28);
+                using (var pen = new Pen(Color.White, 2.6f))
+                {
+                    pen.StartCap = System.Drawing.Drawing2D.LineCap.Round;
+                    pen.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+                    g.DrawLine(pen, 16, 16, 16, 9);
+                    g.DrawLine(pen, 16, 16, 22, 18);
+                }
+                IntPtr hIcon = bmp.GetHicon();
+                try
+                {
+                    using (var tmp = Icon.FromHandle(hIcon))
+                        return (Icon)tmp.Clone();
+                }
+                finally
+                {
+                    Win32Service.DestroyIcon(hIcon);
+                }
+            }
+        }
+
+        public void ExitApp()
+        {
+            if (IsShuttingDown) return;
+            IsShuttingDown = true;
+
+            _masterTimer.Stop();
+            _idleCompactTimer.Stop();
+            _undoTimer.Stop();
+            FlushPendingUndoDiscard();
+            if (Pomodoro != null) Pomodoro.Shutdown();
+            try { SystemEvents.SessionSwitch -= OnSessionSwitch; } catch { }
+            SaveConfig();
+            SaveDeadlines();
+
+            if (_trayIcon != null)
+            {
+                _trayIcon.Visible = false;
+                _trayIcon.Dispose();
+                _trayIcon = null;
+            }
+            if (_currentTrayIconObj != null)
+            {
+                try { _currentTrayIconObj.Dispose(); } catch { }
+                _currentTrayIconObj = null;
+            }
+            if (_petWindow != null) try { _petWindow.Close(); } catch { }
+            if (_widgetWindow != null) try { _widgetWindow.Close(); } catch { }
+
+            Program.StopWakeListener();
+            if (Application.Current != null)
+                Application.Current.Shutdown();
+        }
+    }
+}
