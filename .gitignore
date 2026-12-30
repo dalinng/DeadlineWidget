@@ -1,0 +1,32 @@
+# Compiled binaries & build artifacts (build anytime via scripts/build.ps1)
+*.exe
+*.old.exe
+*.new.exe
+*.dll
+*.pdb
+*.tmp
+*.bak
+bin/
+obj/
+
+# Personal user data & runtime JIT profile cache
+data/*
+!data/.gitkeep
+
+# Personal imported GIF pet assets
+assets/pets/*
+!assets/pets/.gitkeep
+
+# Unrelated local folders
+QuizForgeAI/
+
+# OS & Editor files
+Thumbs.db
+Desktop.ini
+.DS_Store
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.log
