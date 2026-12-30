@@ -152,6 +152,7 @@ namespace DeadlineWidget.Services
                 cfg.repeatNotifyMinutes = GetInt(map, "repeatNotifyMinutes", 0);
                 cfg.repeatOverdueMinutes = GetInt(map, "repeatOverdueMinutes", 60);
                 cfg.snoozeMinutes = GetInt(map, "snoozeMinutes", 15);
+                cfg.subTaskReminders = GetStr(map, "subTaskReminders", "light");
                 cfg.sortBy = GetStr(map, "sortBy", "due");
                 cfg.customPets = GetCustomPets(map, "customPets");
                 cfg.savedTags = GetSavedTags(map, "savedTags");
@@ -194,6 +195,7 @@ namespace DeadlineWidget.Services
             WriteKvInt(sb, "repeatNotifyMinutes", cfg.repeatNotifyMinutes, true, "  ");
             WriteKvInt(sb, "repeatOverdueMinutes", cfg.repeatOverdueMinutes, true, "  ");
             WriteKvInt(sb, "snoozeMinutes", cfg.snoozeMinutes, true, "  ");
+            WriteKvStr(sb, "subTaskReminders", cfg.subTaskReminders, true, "  ");
             WriteKvStr(sb, "sortBy", cfg.sortBy, true, "  ");
             WriteCustomPets(sb, "customPets", cfg.customPets, true);
             WriteSavedTags(sb, "savedTags", cfg.savedTags);
@@ -339,7 +341,12 @@ namespace DeadlineWidget.Services
                 if (itemMap == null) continue;
                 string txt = GetStr(itemMap, "text", "").Trim();
                 if (string.IsNullOrEmpty(txt)) continue;
-                res.Add(new SubTaskItem(txt, GetBool(itemMap, "done", false)));
+                var st = new SubTaskItem(txt, GetBool(itemMap, "done", false));
+                st.id = GetStr(itemMap, "id", st.id);
+                st.due = GetStr(itemMap, "due", "");
+                st.notified = GetIntList(itemMap, "notified", null);
+                st.snoozedUntil = GetStr(itemMap, "snoozedUntil", "");
+                res.Add(st);
             }
             return res;
         }
@@ -359,7 +366,21 @@ namespace DeadlineWidget.Services
                     sb.AppendLine();
                     sb.Append("      { \"text\": ");
                     AppendEscaped(sb, st.text.Trim());
-                    sb.Append(", \"done\": ").Append(st.done ? "true" : "false").Append(" }");
+                    sb.Append(", \"done\": ").Append(st.done ? "true" : "false");
+                    sb.Append(", \"id\": ");
+                    AppendEscaped(sb, st.id ?? "");
+                    if (!string.IsNullOrEmpty(st.due))
+                    {
+                        sb.Append(", \"due\": ");
+                        AppendEscaped(sb, st.due);
+                        sb.Append(", \"notified\": [").Append(string.Join(", ", st.notified)).Append("]");
+                        if (!string.IsNullOrEmpty(st.snoozedUntil))
+                        {
+                            sb.Append(", \"snoozedUntil\": ");
+                            AppendEscaped(sb, st.snoozedUntil);
+                        }
+                    }
+                    sb.Append(" }");
                 }
                 if (!first) sb.AppendLine().Append("    ");
             }

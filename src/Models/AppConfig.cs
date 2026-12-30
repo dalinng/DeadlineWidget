@@ -92,6 +92,7 @@ namespace DeadlineWidget.Models
         public int repeatNotifyMinutes { get; set; }  // 0 = off, 5 = every 5m, 10 = every 10m, 15 = every 15m (when <=1h or overdue)
         public int repeatOverdueMinutes { get; set; }
         public int snoozeMinutes { get; set; }
+        public string subTaskReminders { get; set; }  // "off", "light" (morning + 1h before), "full" (same milestones as deadlines)
         public string sortBy { get; set; }          // "due" or "priority"
         public List<CustomPetProfile> customPets { get; set; }
         public List<SavedSubjectTag> savedTags { get; set; }
@@ -124,6 +125,7 @@ namespace DeadlineWidget.Models
             repeatNotifyMinutes = 0;
             repeatOverdueMinutes = 60;
             snoozeMinutes = 15;
+            subTaskReminders = "light";
             sortBy = "due";
             customPets = new List<CustomPetProfile>();
             savedTags = new List<SavedSubjectTag>();
@@ -212,6 +214,8 @@ namespace DeadlineWidget.Models
                 snoozeMinutes = 15;
             if (repeatOverdueMinutes < 0 || repeatOverdueMinutes > 1440)
                 repeatOverdueMinutes = 60;
+            if (subTaskReminders != "off" && subTaskReminders != "full")
+                subTaskReminders = "light";
             if (sortBy != "due" && sortBy != "priority")
                 sortBy = "due";
         }

@@ -20,6 +20,8 @@
 ### 2. Tìm kiếm nhanh, Lọc theo môn & Checklist việc nhỏ (Sub-tasks)
 - **Tìm kiếm thời gian thực** (icon kính lúp trên thanh tiêu đề): hỗ trợ tiếng Việt có/không dấu trên cả **tiêu đề, môn học và ghi chú**.
 - **Lọc theo nhãn/môn học**: bấm trực tiếp vào nhãn môn trên thẻ deadline hoặc bấm nút **Môn** cạnh các tab rồi tích một hay nhiều môn cần xem; tự động reset khi chuyển tab (`Đang làm` / `Hôm nay` / `Đã xong`).
+- **Ngày hạn riêng cho việc nhỏ**: bấm biểu tượng lịch cạnh việc nhỏ để đặt ngày giờ; thẻ hiện sẵn việc nào đến hạn tiếp theo và tab `Hôm nay` gồm cả việc nhỏ đến hạn. Nhắc 2 lần (8:00 sáng ngày đến hạn và 1 tiếng trước hạn), đủ mốc như deadline, hoặc tắt; nhiều việc cùng lúc được gộp thành một thông báo.
+- **Tự điền ngày từ tên việc nhỏ**: tên như `06/01 tối: Làm đề` hay `14/01 chiều (16g-17g): Ôn` được đọc thành ngày giờ; xem trước, bỏ tích việc không muốn rồi mới lưu, có hoàn tác.
 - **Sửa nhãn môn**: trong bảng **Môn**, bấm biểu tượng bút chì để đổi tên, đổi màu hoặc xóa nhãn cho mọi deadline đang dùng (có hoàn tác).
 - **Checklist việc nhỏ (`subTasks`)**: thêm danh sách bước nhỏ ngay trong form, xem huy hiệu tiến độ (`1/3`) + thanh tiến độ `3px` trên thẻ, bấm mở rộng và tick hoàn thành trực tiếp ngay trên thẻ.
 - **Hoàn tác an toàn (`Undo` 30 giây & `Ctrl + Z`)**: khi lỡ xóa deadline, xóa mục đã xong, xóa việc nhỏ, xóa nhãn đã lưu hoặc xóa Pet GIF, thanh hoàn tác tự hiện trong 30 giây kèm nút **Hoàn tác** và **Không hoàn tác**.
@@ -60,7 +62,7 @@ Mở PowerShell tại thư mục gốc của repo và chạy:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 ```
 
-Lệnh trên sẽ biên dịch toàn bộ `19` file C# trong `src/` cùng icon `assets/app.ico` thành file thực thi duy nhất `DeadlineWidget.exe` (~250 KB). Nếu app đang chạy, script không tắt app; hãy thoát rồi mở lại để dùng bản mới.
+Lệnh trên sẽ biên dịch toàn bộ `22` file C# trong `src/` cùng icon `assets/app.ico` thành file thực thi duy nhất `DeadlineWidget.exe` (~250 KB). Nếu app đang chạy, script không tắt app; hãy thoát rồi mở lại để dùng bản mới.
 
 ### Khởi chạy & Tự khởi động cùng Windows
 - Chạy trực tiếp `DeadlineWidget.exe` (hoặc chạy ẩn qua `scripts\run.vbs`).
@@ -111,6 +113,7 @@ DeadlineWidget/
 │   │   ├── NotificationService.cs  # Nhắc không giới hạn, nhắc định kỳ 5p, Smart Snooze
 │   │   ├── PomodoroService.cs      # Bộ đếm tập trung 25p/50p & nghỉ 5p (0% CPU khi nghỉ)
 │   │   ├── SoundService.cs         # Tổng hợp âm báo WAV trong bộ nhớ có chỉnh âm lượng
+│   │   ├── SubTaskDateParser.cs    # Đọc ngày giờ ghi trong tên việc nhỏ
 │   │   └── Win32Service.cs         # High-DPI, kéo pixel 1:1, kẹp màn hình, nén RAM
 │   └── UI/
 │       ├── Theme/
@@ -123,6 +126,8 @@ DeadlineWidget/
 │       └── Windows/
 │           ├── WidgetWindow.cs     # Cửa sổ chính: Tìm kiếm, Lọc, Sub-tasks, Focus Bar, Undo
 │           ├── SettingsPanel.cs    # Màn hình Cài đặt & quản lý GIF Pet 4 mức
+│           ├── SubTaskAutoDatePopup.cs # Xem trước ngày đọc từ tên việc nhỏ
+│           ├── SubTaskDatePopup.cs     # Lịch chọn ngày giờ cho việc nhỏ
 │           └── ToastWindow.cs      # Popup thông báo xếp chồng không giới hạn
 ├── .gitignore
 ├── .gitattributes

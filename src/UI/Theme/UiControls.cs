@@ -412,6 +412,7 @@ namespace DeadlineWidget.UI.Theme
         public const string IconTrash = "M 5,7 L 19,7 M 9,7 L 9,5 L 15,5 L 15,7 M 7,7 L 8,19 L 16,19 L 17,7";
         public const string IconSort = "M 4,7 L 16,7 M 4,12 L 12,12 M 4,17 L 8,17";
         public const string IconSearch = "M 11,4 A 7,7 0 1 0 11,18 A 7,7 0 1 0 11,4 M 16.5,16.5 L 20.5,20.5";
+        public const string IconCalendar = "M 5,6 L 19,6 L 19,20 L 5,20 Z M 5,10.5 L 19,10.5 M 9,3.5 L 9,7.5 M 15,3.5 L 15,7.5";
         public const string IconTimer = "M 12,7 A 6.5,6.5 0 1 0 12,20 A 6.5,6.5 0 1 0 12,7 M 12,10 L 12,13.5 L 14.5,15 M 9.5,3.5 L 14.5,3.5 M 12,3.5 L 12,7";
         public const string IconPlay = "M 8,6 L 18,12 L 8,18 Z";
         public const string IconPause = "M 8,6 L 8,18 M 16,6 L 16,18";

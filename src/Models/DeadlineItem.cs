@@ -8,17 +8,43 @@ namespace DeadlineWidget.Models
     {
         public string text { get; set; }
         public bool done { get; set; }
+        public string id { get; set; }
+        public string due { get; set; }          // "yyyy-MM-dd HH:mm", empty = no date of its own
+        public List<int> notified { get; set; }  // minutes before due already reminded, plus the two marks below
+        public string snoozedUntil { get; set; }
 
-        public SubTaskItem()
-        {
-            text = "";
-            done = false;
-        }
+        public const string DueFormat = "yyyy-MM-dd HH:mm";
+        public const int MorningMark = -1;
+        public const int DueMark = -2;
+
+        public SubTaskItem() : this("", false) { }
 
         public SubTaskItem(string text, bool done)
         {
             this.text = text ?? "";
             this.done = done;
+            id = Guid.NewGuid().ToString("N").Substring(0, 12);
+            due = "";
+            notified = new List<int>();
+            snoozedUntil = "";
+        }
+
+        public SubTaskItem Copy()
+        {
+            return new SubTaskItem((text ?? "").Trim(), done)
+            {
+                id = id,
+                due = due,
+                notified = new List<int>(notified),
+                snoozedUntil = snoozedUntil
+            };
+        }
+
+        public DateTime? GetDue()
+        {
+            DateTime dt;
+            return !string.IsNullOrEmpty(due) && DateTime.TryParseExact(due, DueFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out dt)
+                ? dt : (DateTime?)null;
         }
     }
 
@@ -138,9 +164,41 @@ namespace DeadlineWidget.Models
         public string GetRemainingText(DateTime now)
         {
             if (completed) return "Done";
-            TimeSpan span = GetDueDate() - now;
-            if (span.TotalSeconds <= 0) return "Overdue " + FormatDuration(span.Negate(), false);
-            return FormatDuration(span, true) + " left";
+            return GetDueDate() > now ? FormatSpan(GetDueDate() - now) + " left" : FormatSpan(GetDueDate() - now);
+        }
+
+        // "2 days" ahead of time, "Overdue 2 days" after it
+        public static string FormatSpan(TimeSpan span)
+        {
+            return span.TotalSeconds <= 0 ? "Overdue " + FormatDuration(span.Negate(), false) : FormatDuration(span, true);
+        }
+
+        // Unfinished sub-task with the earliest date of its own, or null
+        public SubTaskItem GetNextSubTask()
+        {
+            SubTaskItem best = null;
+            if (subTasks == null) return null;
+            foreach (var st in subTasks)
+            {
+                if (st == null || st.done || !st.GetDue().HasValue) continue;
+                if (best == null || st.GetDue().Value < best.GetDue().Value) best = st;
+            }
+            return best;
+        }
+
+        public int CountSubTasksDueBy(DateTime day)
+        {
+            int n = 0;
+            if (completed || subTasks == null) return 0;
+            foreach (var st in subTasks)
+                if (st != null && !st.done && st.GetDue().HasValue && st.GetDue().Value.Date <= day.Date) n++;
+            return n;
+        }
+
+        // Today tab: due (or overdue) itself, or has a sub-task that is
+        public bool IsForToday(DateTime now)
+        {
+            return !completed && (GetDueDate().Date <= now.Date || CountSubTasksDueBy(now) > 0);
         }
 
         public string GetShortBadgeText(DateTime now)

@@ -613,6 +613,26 @@ namespace DeadlineWidget.UI.Windows
                     Rebuild(ThemeCatalog.Get(cfg.theme));
                 }));
 
+            AddRow(p, "Nhắc việc nhỏ", MakeChoiceChips(p,
+                new string[] { "Tắt", "2 lần", "Đủ mốc" },
+                new string[] { "off", "light", "full" },
+                cfg.subTaskReminders,
+                delegate (string v)
+                {
+                    cfg.subTaskReminders = v;
+                    _controller.SaveConfig();
+                    Rebuild(ThemeCatalog.Get(cfg.theme));
+                }));
+            Children.Add(new TextBlock
+            {
+                Text = "2 lần: 8:00 sáng ngày đến hạn và 1 tiếng trước hạn. Đủ mốc: theo các mốc nhắc bên dưới.",
+                FontFamily = ThemeCatalog.AppFont,
+                FontSize = 11,
+                Foreground = ThemeCatalog.Brush(p.TextMuted),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(18, 0, 18, 6)
+            });
+
             // Preferred Snooze button interval (5m / 10m / 15m / 30m)
             AddRow(p, "Nút nhắc lại sau", MakeChoiceChips(p,
                 new string[] { "5p", "10p", "15p", "30p" },

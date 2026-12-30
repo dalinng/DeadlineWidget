@@ -385,7 +385,7 @@ namespace DeadlineWidget.App
                 priority = priority,
                 note = note ?? "",
                 completed = false,
-                subTasks = CloneSubTasks(subTasks)
+                subTasks = CloneSubTasks(subTasks, null)
             };
             _notifier.InitializeMilestonesForNewDeadline(item, DateTime.Now);
             Deadlines.Add(item);
@@ -407,7 +407,7 @@ namespace DeadlineWidget.App
             it.priority = priority;
             it.note = note ?? "";
             if (subTasks != null)
-                it.subTasks = CloneSubTasks(subTasks);
+                it.subTasks = CloneSubTasks(subTasks, it.subTasks);
             if (dueChanged)
                 _notifier.InitializeMilestonesForNewDeadline(it, DateTime.Now);
             RememberSubjectTag(it.tag, it.tagColor);
@@ -425,7 +425,72 @@ namespace DeadlineWidget.App
             RefreshAllVisuals();
         }
 
-        private static List<SubTaskItem> CloneSubTasks(List<SubTaskItem> src)
+        public void SetSubTaskDue(string deadlineId, string subTaskId, string due)
+        {
+            var st = FindSubTask(deadlineId, subTaskId);
+            if (st == null) return;
+            st.due = due ?? "";
+            _notifier.InitializeSubTask(st, DateTime.Now);
+            SaveDeadlines();
+            RefreshAllVisuals();
+        }
+
+        // Stores the dates picked in the auto-fill preview, with one undo for all of them
+        public void FillSubTaskDues(List<SubTaskDateGuess> guesses)
+        {
+            var filled = new List<SubTaskDateGuess>();
+            foreach (var g in guesses)
+            {
+                var st = FindSubTask(g.Parent.id, g.Task.id);
+                if (st == null || st.GetDue().HasValue) continue;
+                st.due = g.Due.ToString(SubTaskItem.DueFormat, CultureInfo.InvariantCulture);
+                _notifier.InitializeSubTask(st, DateTime.Now);
+                filled.Add(g);
+            }
+            if (filled.Count == 0) return;
+            SaveDeadlines();
+            RefreshAllVisuals();
+
+            RegisterUndo(string.Format("Đã điền ngày cho {0} việc nhỏ", filled.Count), delegate
+            {
+                foreach (var g in filled)
+                {
+                    var st = FindSubTask(g.Parent.id, g.Task.id);
+                    // A date changed by hand since then stays
+                    if (st == null || st.due != g.Due.ToString(SubTaskItem.DueFormat, CultureInfo.InvariantCulture)) continue;
+                    st.due = "";
+                    _notifier.InitializeSubTask(st, DateTime.Now);
+                }
+                SaveDeadlines();
+                RefreshAllVisuals();
+            });
+        }
+
+        public void CompleteSubTask(string deadlineId, string subTaskId)
+        {
+            var st = FindSubTask(deadlineId, subTaskId);
+            if (st == null) return;
+            st.done = true;
+            SaveDeadlines();
+            RefreshAllVisuals();
+        }
+
+        public void SnoozeSubTask(string deadlineId, string subTaskId, int minutes)
+        {
+            var st = FindSubTask(deadlineId, subTaskId);
+            if (st == null) return;
+            st.snoozedUntil = DateTime.Now.AddMinutes(minutes).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            SaveDeadlines();
+        }
+
+        private SubTaskItem FindSubTask(string deadlineId, string subTaskId)
+        {
+            var it = Deadlines.FirstOrDefault(x => x != null && x.id == deadlineId);
+            return it == null || it.subTasks == null ? null : it.subTasks.FirstOrDefault(s => s != null && s.id == subTaskId);
+        }
+
+        // previous = the list being replaced: reminders already given are kept unless the date changed
+        private List<SubTaskItem> CloneSubTasks(List<SubTaskItem> src, List<SubTaskItem> previous)
         {
             var copy = new List<SubTaskItem>();
             if (src == null) return copy;
@@ -433,7 +498,18 @@ namespace DeadlineWidget.App
             {
                 var st = src[i];
                 if (st == null || string.IsNullOrWhiteSpace(st.text)) continue;
-                copy.Add(new SubTaskItem(st.text.Trim(), st.done));
+                var c = st.Copy();
+                var old = previous != null ? previous.FirstOrDefault(x => x != null && x.id == c.id) : null;
+                if (old != null && old.due == c.due)
+                {
+                    c.notified = new List<int>(old.notified);
+                    c.snoozedUntil = old.snoozedUntil;
+                }
+                else
+                {
+                    _notifier.InitializeSubTask(c, DateTime.Now);
+                }
+                copy.Add(c);
             }
             return copy;
         }

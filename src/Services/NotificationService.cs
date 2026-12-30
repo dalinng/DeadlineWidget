@@ -271,11 +271,141 @@ namespace DeadlineWidget.Services
                 }
             }
 
+            if (CheckSubTasks(items, now, ref dirty))
+                anyAlertFired = true;
+
             if (anyAlertFired && cfg.notifySound)
                 SoundService.PlayNotification(anyUrgentSound, cfg.soundVolume);
 
             if (dirty)
                 _controller.SaveDeadlines();
+        }
+
+        private sealed class SubTaskAlert
+        {
+            public DeadlineItem Parent;
+            public SubTaskItem Task;
+        }
+
+        private const int MorningHour = 8;
+
+        // Reminders already in the past when the date is set are skipped
+        public void InitializeSubTask(SubTaskItem st, DateTime now)
+        {
+            st.notified = new List<int>();
+            st.snoozedUntil = "";
+            DateTime? due = st.GetDue();
+            if (!due.HasValue) return;
+            double remMin = (due.Value - now).TotalMinutes;
+            if (now >= due.Value.Date.AddHours(MorningHour)) st.notified.Add(SubTaskItem.MorningMark);
+            if (remMin <= 0) st.notified.Add(SubTaskItem.DueMark);
+            if (60 > remMin + 0.5) st.notified.Add(60);
+            foreach (int m in GetSortedMilestones())
+                if (m > 0 && m > remMin + 0.5 && !st.notified.Contains(m)) st.notified.Add(m);
+        }
+
+        // Sub-tasks are reminded more quietly than deadlines: each kind of reminder fires once,
+        // and several at the same moment share one toast.
+        private bool CheckSubTasks(List<DeadlineItem> items, DateTime now, ref bool dirty)
+        {
+            string mode = _controller.Config.subTaskReminders;
+            if (mode == "off") return false;
+            bool full = mode == "full";
+
+            var morning = new List<SubTaskAlert>();
+            var soon = new List<SubTaskAlert>();
+            var overdue = new List<SubTaskAlert>();
+            var again = new List<SubTaskAlert>();
+
+            foreach (var item in items)
+            {
+                if (item == null || item.completed || item.subTasks == null) continue;
+                foreach (var st in item.subTasks)
+                {
+                    DateTime? due = st != null && !st.done ? st.GetDue() : null;
+                    if (!due.HasValue) continue;
+                    double remMin = (due.Value - now).TotalMinutes;
+                    var alert = new SubTaskAlert { Parent = item, Task = st };
+
+                    if (remMin <= 0 && !st.notified.Contains(SubTaskItem.DueMark))
+                    {
+                        st.notified.Add(SubTaskItem.DueMark);
+                        st.snoozedUntil = "";
+                        overdue.Add(alert);
+                        dirty = true;
+                        continue;
+                    }
+
+                    bool passed = false;
+                    if (remMin > 0)
+                    {
+                        if (!full)
+                            passed = MarkPassed(st, 60, remMin);
+                        else
+                            foreach (int m in GetSortedMilestones())
+                                if (m > 0 && MarkPassed(st, m, remMin)) passed = true;
+                    }
+                    bool isMorning = !full && remMin > 0 && now >= due.Value.Date.AddHours(MorningHour)
+                        && !st.notified.Contains(SubTaskItem.MorningMark);
+                    if (isMorning) st.notified.Add(SubTaskItem.MorningMark);
+                    if (passed || isMorning) dirty = true;
+
+                    DateTime until;
+                    if (DateTime.TryParseExact(st.snoozedUntil, "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out until))
+                    {
+                        if (now < until) continue; // Reminders passed while snoozed stay quiet
+                        st.snoozedUntil = "";
+                        dirty = true;
+                        again.Add(alert);
+                    }
+                    else if (passed) soon.Add(alert);
+                    else if (isMorning) morning.Add(alert);
+                }
+            }
+
+            ShowSubTaskToast(morning, "Việc nhỏ hôm nay", "Hôm nay có {0} việc nhỏ", PetMood.Focused, now);
+            ShowSubTaskToast(soon, "Sắp đến hạn", "{0} việc nhỏ sắp đến hạn", PetMood.Focused, now);
+            ShowSubTaskToast(again, "Nhắc lại", "Nhắc lại {0} việc nhỏ", PetMood.Focused, now);
+            ShowSubTaskToast(overdue, "Đã đến hạn", "{0} việc nhỏ đã đến hạn", PetMood.Alert, now);
+            return morning.Count + soon.Count + again.Count + overdue.Count > 0;
+        }
+
+        private static bool MarkPassed(SubTaskItem st, int minutes, double remMin)
+        {
+            if (remMin > minutes || st.notified.Contains(minutes)) return false;
+            st.notified.Add(minutes);
+            return true;
+        }
+
+        private void ShowSubTaskToast(List<SubTaskAlert> alerts, string singleHeading, string groupTitle, PetMood mood, DateTime now)
+        {
+            if (alerts.Count == 0) return;
+            if (alerts.Count == 1)
+            {
+                var a = alerts[0];
+                string deadlineId = a.Parent.id, taskId = a.Task.id;
+                int snooze = _controller.Config.snoozeMinutes;
+                DateTime due = a.Task.GetDue().Value;
+                ToastWindow.ShowPomodoroToast(_controller,
+                    singleHeading + " · " + DeadlineItem.FormatSpan(due - now),
+                    a.Task.text,
+                    string.Format("Thuộc: {0}\nHạn: {1}", a.Parent.title, DeadlineItem.FormatDateTime(due)),
+                    mood,
+                    "Xong", delegate { _controller.CompleteSubTask(deadlineId, taskId); },
+                    string.Format("Nhắc sau {0}p", snooze), delegate { _controller.SnoozeSubTask(deadlineId, taskId, snooze); });
+                return;
+            }
+
+            const int maxLines = 6;
+            var lines = new List<string>();
+            for (int i = 0; i < alerts.Count && i < maxLines; i++)
+            {
+                var parent = alerts[i].Parent;
+                lines.Add("• " + alerts[i].Task.text + " · " + (string.IsNullOrWhiteSpace(parent.tag) ? parent.title : parent.tag));
+            }
+            if (alerts.Count > maxLines) lines.Add(string.Format("và {0} việc khác", alerts.Count - maxLines));
+            ToastWindow.ShowPomodoroToast(_controller, singleHeading, string.Format(groupTitle, alerts.Count),
+                string.Join("\n", lines), mood, null, null, null, null);
         }
 
         private void ShowAlertToastOnly(DeadlineItem item, string heading, PetMood mood, DateTime now)

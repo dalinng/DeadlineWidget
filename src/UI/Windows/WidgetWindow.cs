@@ -891,10 +891,18 @@ namespace DeadlineWidget.UI.Windows
             _footerPet.SetState(_controller.Config.petStyle, mood, _controller.Config.theme, _controller.Config.FindCustomPet(_controller.Config.petStyle), urgLevel);
 
             int todayCount = _controller.Deadlines.Count(x => !x.completed && x.GetDueDate().Date <= now.Date);
+            int todaySubs = _controller.Deadlines.Sum(x => x.CountSubTasksDueBy(now));
             if (mood == PetMood.Alert)
             {
                 _footerText.Text = "Có deadline cần chú ý ngay";
                 _footerText.Foreground = ThemeCatalog.Brush(p.Danger);
+            }
+            else if (todaySubs > 0)
+            {
+                _footerText.Text = todayCount > 0
+                    ? string.Format("Hôm nay có {0} deadline, {1} việc nhỏ", todayCount, todaySubs)
+                    : string.Format("Hôm nay có {0} việc nhỏ", todaySubs);
+                _footerText.Foreground = ThemeCatalog.Brush(p.TextSecondary);
             }
             else if (todayCount > 0)
             {
@@ -914,7 +922,7 @@ namespace DeadlineWidget.UI.Windows
             DateTime now = DateTime.Now;
             var all = _controller.Deadlines;
             int cActive = all.Count(x => !x.completed);
-            int cToday = all.Count(x => !x.completed && x.GetDueDate().Date <= now.Date);
+            int cToday = all.Count(x => x.IsForToday(now));
             int cDone = all.Count(x => x.completed);
 
             _tabDivider.BorderBrush = ThemeCatalog.Brush(p.OutlineSubtle);
@@ -1130,7 +1138,7 @@ namespace DeadlineWidget.UI.Windows
             if (_activeFilter == "done")
                 query = query.Where(x => x.completed);
             else if (_activeFilter == "today")
-                query = query.Where(x => !x.completed && x.GetDueDate().Date <= now.Date);
+                query = query.Where(x => x.IsForToday(now));
             else
                 query = query.Where(x => !x.completed);
             return query.ToList();
@@ -1929,6 +1937,7 @@ namespace DeadlineWidget.UI.Windows
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
                 var bullet = new Border
                 {
@@ -1978,8 +1987,16 @@ namespace DeadlineWidget.UI.Windows
                             });
                     }
                 };
-                Grid.SetColumn(btnRm, 2);
+                Grid.SetColumn(btnRm, 3);
                 row.Children.Add(btnRm);
+
+                var dateChip = BuildSubTaskDateChip(st, DateTime.Now, p, FormDue, delegate (string due)
+                {
+                    st.due = due;
+                    RebuildFormSubTasksList(ThemeCatalog.Get(_controller.Config.theme));
+                });
+                Grid.SetColumn(dateChip, 2);
+                row.Children.Add(dateChip);
 
                 var itemCard = new Border
                 {
@@ -2163,7 +2180,7 @@ namespace DeadlineWidget.UI.Windows
                     {
                         var st = editItem.subTasks[i];
                         if (st != null && !string.IsNullOrWhiteSpace(st.text))
-                            _formSubTasks.Add(new SubTaskItem(st.text, st.done));
+                            _formSubTasks.Add(st.Copy());
                     }
                 }
             }
@@ -2571,6 +2588,37 @@ namespace DeadlineWidget.UI.Windows
                 midStack.Children.Add(progRow);
             }
 
+            // Which dated sub-task comes next, visible without opening the checklist
+            SubTaskItem nextSub = it.completed ? null : it.GetNextSubTask();
+            if (nextSub != null)
+            {
+                TimeSpan nextSpan = nextSub.GetDue().Value - now;
+                // Only the name is trimmed, so the time left always stays readable
+                var nextRow = new Grid
+                {
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    Margin = new Thickness(2, 5, 0, 0),
+                    ToolTip = nextSub.text + "\nHạn: " + DeadlineItem.FormatDateTime(nextSub.GetDue().Value)
+                };
+                nextRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                nextRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                string[] nextParts = { "Tiếp theo: " + nextSub.text, " · " + DeadlineItem.FormatSpan(nextSpan) };
+                for (int ni = 0; ni < nextParts.Length; ni++)
+                {
+                    var nextText = new TextBlock
+                    {
+                        Text = nextParts[ni],
+                        FontFamily = ThemeCatalog.AppFont,
+                        FontSize = 11.2,
+                        Foreground = ThemeCatalog.Brush(nextSpan.TotalSeconds <= 0 ? p.Danger : p.Primary),
+                        TextTrimming = TextTrimming.CharacterEllipsis
+                    };
+                    Grid.SetColumn(nextText, ni);
+                    nextRow.Children.Add(nextText);
+                }
+                midStack.Children.Add(nextRow);
+            }
+
             // Expanded inline sub-task checklist (works in both normal & compactCards modes!)
             if (subExpanded)
             {
@@ -2584,6 +2632,7 @@ namespace DeadlineWidget.UI.Windows
                     var stRow = new Grid { Margin = new Thickness(0, 2.5, 0, 2.5), Cursor = Cursors.Hand, Background = Brushes.Transparent };
                     stRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                     stRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    stRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
                     var stCheck = new Border
                     {
@@ -2613,12 +2662,35 @@ namespace DeadlineWidget.UI.Windows
                     Grid.SetColumn(stText, 1);
                     stRow.Children.Add(stText);
 
+                    var stChip = BuildSubTaskDateChip(st, now, p, delegate { return itemCopy.GetDueDate(); },
+                        delegate (string newDue) { _controller.SetSubTaskDue(itemId, st.id, newDue); });
+                    Grid.SetColumn(stChip, 2);
+                    stRow.Children.Add(stChip);
+
                     stRow.MouseLeftButtonUp += delegate (object s, MouseButtonEventArgs ev)
                     {
                         ev.Handled = true;
                         _controller.ToggleSubTask(itemId, subIdx);
                     };
                     subList.Children.Add(stRow);
+                }
+
+                int readable = SubTaskDateParser.Find(new[] { it }).Count;
+                if (readable > 0)
+                {
+                    var btnFill = UiControls.CreateButton(string.Format("Tự điền ngày từ tên ({0})", readable),
+                        p.PrimaryContainer, p.SurfaceHover, p.Primary, 10, new Thickness(10, 3, 10, 3), 11);
+                    btnFill.FontWeight = FontWeights.Medium;
+                    btnFill.HorizontalAlignment = HorizontalAlignment.Left;
+                    btnFill.Margin = new Thickness(0, 5, 0, 0);
+                    btnFill.ToolTip = "Đọc ngày ghi trong tên việc nhỏ, cho xem trước rồi mới lưu";
+                    btnFill.Click += delegate
+                    {
+                        var popup = new SubTaskAutoDatePopup(this, _outerBorder.LayoutTransform, ThemeCatalog.Get(_controller.Config.theme),
+                            SubTaskDateParser.Find(_controller.Deadlines), itemId, _controller.FillSubTaskDues);
+                        popup.IsOpen = true;
+                    };
+                    subList.Children.Add(btnFill);
                 }
                 midStack.Children.Add(subList);
             }
@@ -2715,6 +2787,49 @@ namespace DeadlineWidget.UI.Windows
             };
 
             return card;
+        }
+
+        // Date pill of a sub-task, or a faint calendar icon when it has no date; both open the date popup
+        private Button BuildSubTaskDateChip(SubTaskItem st, DateTime now, ThemePalette p, Func<DateTime?> parentDue, Action<string> onSave)
+        {
+            DateTime? due = st.GetDue();
+            Button chip;
+            if (due.HasValue)
+            {
+                TimeSpan span = due.Value - now;
+                ColorPair c = ThemeCatalog.GetDatePillColors(p, span, st.done);
+                string day = due.Value.ToString("dd MMM", CultureInfo.InvariantCulture);
+                string text = st.done ? day
+                    : (span.TotalSeconds > 0 && due.Value.Date == now.Date ? "Today · " + DeadlineItem.FormatTime(due.Value)
+                    : (span.TotalSeconds <= 0 ? "Overdue · " + day
+                    : day + " · " + DeadlineItem.FormatSpan(span)));
+                if (!st.done && span.TotalHours > 0 && span.TotalHours < 24 && due.Value.Date != now.Date)
+                    text = "Tomorrow · " + DeadlineItem.FormatTime(due.Value);
+                chip = UiControls.CreateButton(text, c.Bg, p.SurfaceHover, c.Fg, 9, new Thickness(7, 2, 7, 2), 10.5);
+                chip.FontWeight = FontWeights.Medium;
+                chip.ToolTip = "Hạn: " + DeadlineItem.FormatDateTime(due.Value) + " (bấm để đổi)";
+            }
+            else
+            {
+                chip = UiControls.CreateIconButton(UiControls.IconCalendar, p.TextMuted, p.SurfaceHover, 20, "Đặt ngày hạn cho việc nhỏ này");
+            }
+            chip.VerticalAlignment = VerticalAlignment.Top;
+            chip.Margin = new Thickness(6, 0, 0, 0);
+            chip.Click += delegate
+            {
+                var popup = new SubTaskDatePopup(this, _outerBorder.LayoutTransform, ThemeCatalog.Get(_controller.Config.theme),
+                    st.text, st.GetDue(), parentDue(), onSave);
+                popup.IsOpen = true;
+            };
+            return chip;
+        }
+
+        // Due date currently typed in the form, or null while it is incomplete
+        private DateTime? FormDue()
+        {
+            TimeSpan ts;
+            if (!_dpDate.SelectedDate.HasValue || !TimeSpan.TryParse((_txtTime.Text ?? "").Trim(), out ts)) return null;
+            return _dpDate.SelectedDate.Value.Date + ts;
         }
 
         private Border BuildSubTaskBadge(int doneCount, int totalCount, bool allDone, bool expanded, ThemePalette p, string itemId)
