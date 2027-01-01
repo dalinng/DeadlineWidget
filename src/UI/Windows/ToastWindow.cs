@@ -44,7 +44,9 @@ namespace DeadlineWidget.UI.Windows
             string customPrimaryLabel,
             Action onCustomPrimary,
             string customSecondaryLabel,
-            Action onCustomSecondary)
+            Action onCustomSecondary,
+            List<string> checkLabels = null,
+            List<Action<bool>> checkActions = null)
         {
             var cfg = controller.Config;
             var p = ThemeCatalog.Get(cfg.theme);
@@ -124,7 +126,10 @@ namespace DeadlineWidget.UI.Windows
                 TextWrapping = TextWrapping.Wrap,
                 MaxHeight = 42
             });
-            textCol.Children.Add(new TextBlock
+            if (checkLabels != null)
+                for (int i = 0; i < checkLabels.Count; i++)
+                    textCol.Children.Add(BuildCheckRow(p, checkLabels[i], checkActions[i]));
+            if (checkLabels == null || !string.IsNullOrEmpty(detailText)) textCol.Children.Add(new TextBlock
             {
                 Text = detailText,
                 FontFamily = ThemeCatalog.AppFont,
@@ -290,6 +295,57 @@ namespace DeadlineWidget.UI.Windows
             var toast = new ToastWindow(controller, null, heading, titleText, detailText, mood, false, null, primaryLabel, onPrimary, secondaryLabel, onSecondary);
             ActiveToasts.Add(toast);
             toast.Show();
+        }
+
+        // Several reminders in one toast, each with its own tick
+        public static void ShowChecklistToast(
+            AppController controller, string heading, string titleText, string detailText,
+            List<string> labels, List<Action<bool>> actions, PetMood mood, string snoozeLabel, Action onSnooze)
+        {
+            var toast = new ToastWindow(controller, null, heading, titleText, detailText, mood, false, null,
+                "Đã hiểu", null, snoozeLabel, onSnooze, labels, actions);
+            ActiveToasts.Add(toast);
+            toast.Show();
+        }
+
+        private static Button BuildCheckRow(ThemePalette p, string label, Action<bool> onTick)
+        {
+            var box = new Border
+            {
+                Width = 15,
+                Height = 15,
+                CornerRadius = new CornerRadius(4),
+                BorderThickness = new Thickness(1.2),
+                BorderBrush = ThemeCatalog.Brush(p.TextMuted),
+                Margin = new Thickness(0, 1, 8, 0),
+                VerticalAlignment = VerticalAlignment.Top
+            };
+            var text = new TextBlock
+            {
+                Text = label,
+                FontFamily = ThemeCatalog.AppFont,
+                FontSize = 12,
+                Foreground = ThemeCatalog.Brush(p.TextPrimary),
+                TextWrapping = TextWrapping.Wrap
+            };
+            var row = new DockPanel();
+            row.Children.Add(box);
+            row.Children.Add(text);
+            var btn = UiControls.CreateButton(row, "Transparent", p.SurfaceHover, p.TextPrimary, 6, new Thickness(3, 3, 3, 3), 12);
+            btn.HorizontalAlignment = HorizontalAlignment.Left;
+            btn.ToolTip = "Đánh dấu xong";
+            bool done = false;
+            btn.Click += delegate
+            {
+                done = !done;
+                box.Background = done ? ThemeCatalog.Brush(p.Primary) : Brushes.Transparent;
+                box.BorderBrush = ThemeCatalog.Brush(done ? p.Primary : p.TextMuted);
+                box.Child = done ? UiControls.MakeCheckmark(p.OnPrimary, 8) : null;
+                text.TextDecorations = done ? TextDecorations.Strikethrough : null;
+                text.Foreground = ThemeCatalog.Brush(done ? p.TextMuted : p.TextPrimary);
+                onTick(done);
+            };
+            return btn;
         }
 
         private static void RepositionAll()

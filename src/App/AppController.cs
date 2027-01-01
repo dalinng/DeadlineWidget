@@ -43,6 +43,7 @@ namespace DeadlineWidget.App
         public event Action UndoStateChanged;
 
         private WidgetWindow _widgetWindow;
+        private CalendarWindow _calendarWindow;
         private PetWindow _petWindow;
         private NotifyIcon _trayIcon;
         private Icon _currentTrayIconObj;
@@ -294,6 +295,8 @@ namespace DeadlineWidget.App
 
         public void HideAll()
         {
+            if (_calendarWindow != null)
+                _calendarWindow.Close();
             if (_widgetWindow != null && _widgetWindow.IsVisible)
                 _widgetWindow.Hide();
             if (_petWindow != null && _petWindow.IsVisible)
@@ -425,14 +428,129 @@ namespace DeadlineWidget.App
             RefreshAllVisuals();
         }
 
-        public void SetSubTaskDue(string deadlineId, string subTaskId, string due)
+        public void SetSubTaskDue(string deadlineId, string subTaskId, string due, string start)
         {
             var st = FindSubTask(deadlineId, subTaskId);
-            if (st == null) return;
+            if (st == null || (st.due == (due ?? "") && st.start == (start ?? ""))) return;
+            var parent = Deadlines.First(x => x != null && x.id == deadlineId);
+            string oldDue = st.due, oldStart = st.start, oldTimes = st.FormatTimes(), oldText = st.text, oldSnooze = st.snoozedUntil;
+            var oldNotified = new List<int>(st.notified);
+            DateTime? from = st.GetDue();
+
             st.due = due ?? "";
+            st.start = start ?? "";
+            if (from.HasValue && st.GetDue().HasValue)
+                st.text = SubTaskDateParser.MoveDate(st.text, parent.GetDueDate(), from.Value, st.GetDue().Value,
+                    st.FormatTimes(), st.FormatTimes() != oldTimes);
+            string newDue = st.due, newStart = st.start, newText = st.text;
             _notifier.InitializeSubTask(st, DateTime.Now);
             SaveDeadlines();
             RefreshAllVisuals();
+            if (!from.HasValue) return;
+
+            RegisterUndo(string.Format(newDue.Length == 0 ? "Đã bỏ ngày của \"{0}\""
+                : (newDue == oldDue ? "Đã đổi giờ \"{0}\"" : "Đã dời \"{0}\""), TruncateUndoLabel(newText, 30)), delegate
+            {
+                var cur = FindSubTask(deadlineId, subTaskId);
+                if (cur == null || cur.due != newDue || cur.start != newStart) return;
+                cur.due = oldDue;
+                cur.start = oldStart;
+                if (cur.text == newText) cur.text = oldText;
+                cur.notified = oldNotified;
+                cur.snoozedUntil = oldSnooze;
+                SaveDeadlines();
+                RefreshAllVisuals();
+            });
+        }
+
+        // Unfinished sub-tasks with an end but no start, where a start can be worked out
+        public int CountMissingStarts()
+        {
+            return FindMissingStarts().Count;
+        }
+
+        private List<KeyValuePair<DeadlineItem, SubTaskItem>> FindMissingStarts()
+        {
+            var list = new List<KeyValuePair<DeadlineItem, SubTaskItem>>();
+            foreach (var it in Deadlines)
+            {
+                if (it == null || it.completed || it.subTasks == null) continue;
+                foreach (var st in it.subTasks)
+                    if (st != null && !st.done && st.start.Length == 0 && SubTaskDateParser.GuessStart(st, it.GetDueDate()).Length > 0)
+                        list.Add(new KeyValuePair<DeadlineItem, SubTaskItem>(it, st));
+            }
+            return list;
+        }
+
+        public void FillSubTaskStarts()
+        {
+            var filled = new List<Action>();
+            foreach (var pair in FindMissingStarts())
+            {
+                string deadlineId = pair.Key.id, subId = pair.Value.id;
+                string start = SubTaskDateParser.GuessStart(pair.Value, pair.Key.GetDueDate());
+                var oldNotified = pair.Value.notified;
+                string oldSnooze = pair.Value.snoozedUntil;
+                pair.Value.start = start;
+                _notifier.InitializeSubTask(pair.Value, DateTime.Now);
+                filled.Add(delegate
+                {
+                    var cur = FindSubTask(deadlineId, subId);
+                    if (cur == null || cur.start != start) return;
+                    cur.start = "";
+                    cur.notified = oldNotified;
+                    cur.snoozedUntil = oldSnooze;
+                });
+            }
+            if (filled.Count == 0) return;
+            SaveDeadlines();
+            RefreshAllVisuals();
+            RegisterUndo(string.Format("Đã điền giờ bắt đầu cho {0} việc nhỏ", filled.Count), delegate
+            {
+                foreach (var undo in filled) undo();
+                SaveDeadlines();
+                RefreshAllVisuals();
+            });
+        }
+
+        public void MoveDeadline(string id, string due)
+        {
+            var it = Deadlines.FirstOrDefault(x => x != null && x.id == id);
+            if (it == null || string.IsNullOrEmpty(due) || it.due == due) return;
+            string oldDue = it.due, oldSnooze = it.snoozedUntil, oldOverdue = it.lastOverdueNotify, oldPeriodic = it.lastPeriodicNotify;
+            var oldNotified = it.notifiedMilestones;
+
+            it.due = due;
+            _notifier.InitializeMilestonesForNewDeadline(it, DateTime.Now);
+            SaveDeadlines();
+            RefreshAllVisuals();
+
+            RegisterUndo(string.Format("Đã dời \"{0}\" sang {1}", TruncateUndoLabel(it.title, 26), DeadlineItem.FormatDateTime(it.GetDueDate())), delegate
+            {
+                var cur = Deadlines.FirstOrDefault(x => x != null && x.id == id);
+                if (cur == null || cur.due != due) return;
+                cur.due = oldDue;
+                cur.notifiedMilestones = oldNotified;
+                cur.snoozedUntil = oldSnooze;
+                cur.lastOverdueNotify = oldOverdue;
+                cur.lastPeriodicNotify = oldPeriodic;
+                SaveDeadlines();
+                RefreshAllVisuals();
+            });
+        }
+
+        public void ShowCalendar()
+        {
+            if (IsShuttingDown) return;
+            if (_calendarWindow == null)
+            {
+                var w = new CalendarWindow(this);
+                w.Closed += delegate { if (_calendarWindow == w) _calendarWindow = null; };
+                _calendarWindow = w;
+                w.PlaceOn(Win32Service.GetWorkAreaForWindow(_widgetWindow));
+                w.Show();
+            }
+            _calendarWindow.Activate();
         }
 
         // Stores the dates picked in the auto-fill preview, with one undo for all of them
@@ -444,6 +562,7 @@ namespace DeadlineWidget.App
                 var st = FindSubTask(g.Parent.id, g.Task.id);
                 if (st == null || st.GetDue().HasValue) continue;
                 st.due = g.Due.ToString(SubTaskItem.DueFormat, CultureInfo.InvariantCulture);
+                st.start = g.Start ?? "";
                 _notifier.InitializeSubTask(st, DateTime.Now);
                 filled.Add(g);
             }
@@ -459,6 +578,7 @@ namespace DeadlineWidget.App
                     // A date changed by hand since then stays
                     if (st == null || st.due != g.Due.ToString(SubTaskItem.DueFormat, CultureInfo.InvariantCulture)) continue;
                     st.due = "";
+                    st.start = "";
                     _notifier.InitializeSubTask(st, DateTime.Now);
                 }
                 SaveDeadlines();
@@ -466,11 +586,11 @@ namespace DeadlineWidget.App
             });
         }
 
-        public void CompleteSubTask(string deadlineId, string subTaskId)
+        public void SetSubTaskDone(string deadlineId, string subTaskId, bool done)
         {
             var st = FindSubTask(deadlineId, subTaskId);
             if (st == null) return;
-            st.done = true;
+            st.done = done;
             SaveDeadlines();
             RefreshAllVisuals();
         }
@@ -500,7 +620,7 @@ namespace DeadlineWidget.App
                 if (st == null || string.IsNullOrWhiteSpace(st.text)) continue;
                 var c = st.Copy();
                 var old = previous != null ? previous.FirstOrDefault(x => x != null && x.id == c.id) : null;
-                if (old != null && old.due == c.due)
+                if (old != null && old.due == c.due && old.start == c.start)
                 {
                     c.notified = new List<int>(old.notified);
                     c.snoozedUntil = old.snoozedUntil;
@@ -1028,6 +1148,8 @@ namespace DeadlineWidget.App
         {
             if (_widgetWindow != null && _widgetWindow.IsVisible)
                 _widgetWindow.RefreshListOnly();
+            if (_calendarWindow != null)
+                _calendarWindow.Refresh();
             if (_petWindow != null && _petWindow.IsVisible)
                 RefreshPet();
             UpdateTrayIcon();
@@ -1182,6 +1304,7 @@ namespace DeadlineWidget.App
                 try { _currentTrayIconObj.Dispose(); } catch { }
                 _currentTrayIconObj = null;
             }
+            if (_calendarWindow != null) try { _calendarWindow.Close(); } catch { }
             if (_petWindow != null) try { _petWindow.Close(); } catch { }
             if (_widgetWindow != null) try { _widgetWindow.Close(); } catch { }
 

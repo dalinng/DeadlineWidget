@@ -10,12 +10,14 @@ namespace DeadlineWidget.Models
         public bool done { get; set; }
         public string id { get; set; }
         public string due { get; set; }          // "yyyy-MM-dd HH:mm", empty = no date of its own
+        public string start { get; set; }        // "HH:mm" on the due day, empty = only an end time
         public List<int> notified { get; set; }  // minutes before due already reminded, plus the two marks below
         public string snoozedUntil { get; set; }
 
         public const string DueFormat = "yyyy-MM-dd HH:mm";
         public const int MorningMark = -1;
         public const int DueMark = -2;
+        public const int StartMark = -3;
 
         public SubTaskItem() : this("", false) { }
 
@@ -25,6 +27,7 @@ namespace DeadlineWidget.Models
             this.done = done;
             id = Guid.NewGuid().ToString("N").Substring(0, 12);
             due = "";
+            start = "";
             notified = new List<int>();
             snoozedUntil = "";
         }
@@ -35,9 +38,27 @@ namespace DeadlineWidget.Models
             {
                 id = id,
                 due = due,
+                start = start,
                 notified = new List<int>(notified),
                 snoozedUntil = snoozedUntil
             };
+        }
+
+        // Null without a start time, or when it is not before the end
+        public DateTime? GetStart()
+        {
+            DateTime? end = GetDue();
+            TimeSpan t;
+            if (!end.HasValue || string.IsNullOrEmpty(start) || !TimeSpan.TryParseExact(start, @"hh\:mm", CultureInfo.InvariantCulture, out t)) return null;
+            return t < end.Value.TimeOfDay ? end.Value.Date + t : (DateTime?)null;
+        }
+
+        // "14:00–18:00", or "18:00" without a start
+        public string FormatTimes()
+        {
+            if (!GetDue().HasValue) return "";
+            string end = GetDue().Value.ToString("HH:mm", CultureInfo.InvariantCulture);
+            return GetStart().HasValue ? start + "–" + end : end;
         }
 
         public DateTime? GetDue()

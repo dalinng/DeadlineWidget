@@ -743,6 +743,10 @@ namespace DeadlineWidget.UI.Windows
                 _headerIcons.Children.Add(btnSearch);
                 _btnSearch = btnSearch;
 
+                var btnCalendar = UiControls.CreateIconButton(UiControls.IconCalendar, p.CircleDoneBg, p.SurfaceHover, 32, "Lịch tuần: xem và dời việc của mọi môn");
+                btnCalendar.Click += delegate { _controller.ShowCalendar(); };
+                _headerIcons.Children.Add(btnCalendar);
+
                 var btnPet = UiControls.CreateIconButton(UiControls.IconMinimizePet, p.IconPet, p.SurfaceHover, 32, "Thu gọn thành Pet");
                 btnPet.Click += delegate { _controller.ShowPetMode(); };
                 _headerIcons.Children.Add(btnPet);
@@ -1990,9 +1994,10 @@ namespace DeadlineWidget.UI.Windows
                 Grid.SetColumn(btnRm, 3);
                 row.Children.Add(btnRm);
 
-                var dateChip = BuildSubTaskDateChip(st, DateTime.Now, p, FormDue, delegate (string due)
+                var dateChip = BuildSubTaskDateChip(st, DateTime.Now, p, FormDue, delegate (string due, string start)
                 {
                     st.due = due;
+                    st.start = start;
                     RebuildFormSubTasksList(ThemeCatalog.Get(_controller.Config.theme));
                 });
                 Grid.SetColumn(dateChip, 2);
@@ -2592,17 +2597,19 @@ namespace DeadlineWidget.UI.Windows
             SubTaskItem nextSub = it.completed ? null : it.GetNextSubTask();
             if (nextSub != null)
             {
-                TimeSpan nextSpan = nextSub.GetDue().Value - now;
+                DateTime? nextStart = nextSub.GetStart();
+                bool inSession = nextStart.HasValue && nextStart.Value <= now && nextSub.GetDue().Value > now;
+                TimeSpan nextSpan = (nextStart.HasValue && nextStart.Value > now ? nextStart.Value : nextSub.GetDue().Value) - now;
                 // Only the name is trimmed, so the time left always stays readable
                 var nextRow = new Grid
                 {
                     HorizontalAlignment = HorizontalAlignment.Left,
                     Margin = new Thickness(2, 5, 0, 0),
-                    ToolTip = nextSub.text + "\nHạn: " + DeadlineItem.FormatDateTime(nextSub.GetDue().Value)
+                    ToolTip = nextSub.text + "\n" + nextSub.GetDue().Value.ToString("dd/MM/yyyy · ", CultureInfo.InvariantCulture) + nextSub.FormatTimes()
                 };
                 nextRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 nextRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                string[] nextParts = { "Tiếp theo: " + nextSub.text, " · " + DeadlineItem.FormatSpan(nextSpan) };
+                string[] nextParts = { "Tiếp theo: " + nextSub.text, (inSession ? " · đang trong giờ, còn " : " · ") + DeadlineItem.FormatSpan(nextSpan) };
                 for (int ni = 0; ni < nextParts.Length; ni++)
                 {
                     var nextText = new TextBlock
@@ -2663,7 +2670,7 @@ namespace DeadlineWidget.UI.Windows
                     stRow.Children.Add(stText);
 
                     var stChip = BuildSubTaskDateChip(st, now, p, delegate { return itemCopy.GetDueDate(); },
-                        delegate (string newDue) { _controller.SetSubTaskDue(itemId, st.id, newDue); });
+                        delegate (string newDue, string newStart) { _controller.SetSubTaskDue(itemId, st.id, newDue, newStart); });
                     Grid.SetColumn(stChip, 2);
                     stRow.Children.Add(stChip);
 
@@ -2790,7 +2797,7 @@ namespace DeadlineWidget.UI.Windows
         }
 
         // Date pill of a sub-task, or a faint calendar icon when it has no date; both open the date popup
-        private Button BuildSubTaskDateChip(SubTaskItem st, DateTime now, ThemePalette p, Func<DateTime?> parentDue, Action<string> onSave)
+        private Button BuildSubTaskDateChip(SubTaskItem st, DateTime now, ThemePalette p, Func<DateTime?> parentDue, Action<string, string> onSave)
         {
             DateTime? due = st.GetDue();
             Button chip;
@@ -2799,26 +2806,28 @@ namespace DeadlineWidget.UI.Windows
                 TimeSpan span = due.Value - now;
                 ColorPair c = ThemeCatalog.GetDatePillColors(p, span, st.done);
                 string day = due.Value.ToString("dd MMM", CultureInfo.InvariantCulture);
-                string text = st.done ? day
-                    : (span.TotalSeconds > 0 && due.Value.Date == now.Date ? "Today · " + DeadlineItem.FormatTime(due.Value)
-                    : (span.TotalSeconds <= 0 ? "Overdue · " + day
-                    : day + " · " + DeadlineItem.FormatSpan(span)));
-                if (!st.done && span.TotalHours > 0 && span.TotalHours < 24 && due.Value.Date != now.Date)
-                    text = "Tomorrow · " + DeadlineItem.FormatTime(due.Value);
+                string text = st.done || span.TotalSeconds > 0 ? day : "Overdue · " + day;
+                if (!st.done && span.TotalSeconds > 0)
+                {
+                    if (due.Value.Date == now.Date) text = "Today";
+                    else if (due.Value.Date == now.Date.AddDays(1)) text = "Tomorrow";
+                }
+                text += " · " + st.FormatTimes();
                 chip = UiControls.CreateButton(text, c.Bg, p.SurfaceHover, c.Fg, 9, new Thickness(7, 2, 7, 2), 10.5);
                 chip.FontWeight = FontWeights.Medium;
-                chip.ToolTip = "Hạn: " + DeadlineItem.FormatDateTime(due.Value) + " (bấm để đổi)";
+                chip.ToolTip = due.Value.ToString("dd/MM/yyyy · ", CultureInfo.InvariantCulture) + st.FormatTimes()
+                    + (st.done ? "" : " · " + DeadlineItem.FormatSpan(span)) + "\nBấm để đổi ngày giờ";
             }
             else
             {
-                chip = UiControls.CreateIconButton(UiControls.IconCalendar, p.TextMuted, p.SurfaceHover, 20, "Đặt ngày hạn cho việc nhỏ này");
+                chip = UiControls.CreateIconButton(UiControls.IconCalendar, p.TextMuted, p.SurfaceHover, 20, "Đặt ngày và giờ cho việc nhỏ này");
             }
             chip.VerticalAlignment = VerticalAlignment.Top;
             chip.Margin = new Thickness(6, 0, 0, 0);
             chip.Click += delegate
             {
                 var popup = new SubTaskDatePopup(this, _outerBorder.LayoutTransform, ThemeCatalog.Get(_controller.Config.theme),
-                    st.text, st.GetDue(), parentDue(), onSave);
+                    st.text, st.GetDue(), parentDue(), onSave, st.start);
                 popup.IsOpen = true;
             };
             return chip;

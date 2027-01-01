@@ -625,7 +625,7 @@ namespace DeadlineWidget.UI.Windows
                 }));
             Children.Add(new TextBlock
             {
-                Text = "2 lần: 8:00 sáng ngày đến hạn và 1 tiếng trước hạn. Đủ mốc: theo các mốc nhắc bên dưới.",
+                Text = "2 lần: 8:00 sáng ngày đến hạn và 15 phút trước giờ bắt đầu (không có giờ bắt đầu thì 1 tiếng trước hạn). Đủ mốc: theo các mốc nhắc bên dưới.",
                 FontFamily = ThemeCatalog.AppFont,
                 FontSize = 11,
                 Foreground = ThemeCatalog.Brush(p.TextMuted),

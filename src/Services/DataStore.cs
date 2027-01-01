@@ -344,6 +344,7 @@ namespace DeadlineWidget.Services
                 var st = new SubTaskItem(txt, GetBool(itemMap, "done", false));
                 st.id = GetStr(itemMap, "id", st.id);
                 st.due = GetStr(itemMap, "due", "");
+                st.start = GetStr(itemMap, "start", "");
                 st.notified = GetIntList(itemMap, "notified", null);
                 st.snoozedUntil = GetStr(itemMap, "snoozedUntil", "");
                 res.Add(st);
@@ -373,6 +374,11 @@ namespace DeadlineWidget.Services
                     {
                         sb.Append(", \"due\": ");
                         AppendEscaped(sb, st.due);
+                        if (!string.IsNullOrEmpty(st.start))
+                        {
+                            sb.Append(", \"start\": ");
+                            AppendEscaped(sb, st.start);
+                        }
                         sb.Append(", \"notified\": [").Append(string.Join(", ", st.notified)).Append("]");
                         if (!string.IsNullOrEmpty(st.snoozedUntil))
                         {

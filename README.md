@@ -20,7 +20,8 @@
 ### 2. Tìm kiếm nhanh, Lọc theo môn & Checklist việc nhỏ (Sub-tasks)
 - **Tìm kiếm thời gian thực** (icon kính lúp trên thanh tiêu đề): hỗ trợ tiếng Việt có/không dấu trên cả **tiêu đề, môn học và ghi chú**.
 - **Lọc theo nhãn/môn học**: bấm trực tiếp vào nhãn môn trên thẻ deadline hoặc bấm nút **Môn** cạnh các tab rồi tích một hay nhiều môn cần xem; tự động reset khi chuyển tab (`Đang làm` / `Hôm nay` / `Đã xong`).
-- **Ngày hạn riêng cho việc nhỏ**: bấm biểu tượng lịch cạnh việc nhỏ để đặt ngày giờ; thẻ hiện sẵn việc nào đến hạn tiếp theo và tab `Hôm nay` gồm cả việc nhỏ đến hạn. Nhắc 2 lần (8:00 sáng ngày đến hạn và 1 tiếng trước hạn), đủ mốc như deadline, hoặc tắt; nhiều việc cùng lúc được gộp thành một thông báo.
+- **Ngày hạn riêng cho việc nhỏ**: bấm biểu tượng lịch cạnh việc nhỏ để đặt ngày, giờ bắt đầu và giờ kết thúc; thẻ hiện sẵn việc nào đến hạn tiếp theo và tab `Hôm nay` gồm cả việc nhỏ đến hạn. Nhắc 2 lần (8:00 sáng ngày đến hạn và 15 phút trước giờ bắt đầu, hoặc 1 tiếng trước hạn nếu không có giờ bắt đầu), đủ mốc như deadline, hoặc tắt; nhiều việc cùng lúc được gộp thành một thông báo, tích xong được ngay trên đó.
+- **Lịch tuần**: bấm biểu tượng lịch trên thanh tiêu đề để xem deadline và việc nhỏ của mọi môn theo thứ và buổi (sáng, chiều, tối); mỗi ô có nút tích xong và nút dời sang ngày giờ khác, có hoàn tác. Ngày ghi trong tên việc nhỏ được đổi theo khi dời.
 - **Tự điền ngày từ tên việc nhỏ**: tên như `06/01 tối: Làm đề` hay `14/01 chiều (16g-17g): Ôn` được đọc thành ngày giờ; xem trước, bỏ tích việc không muốn rồi mới lưu, có hoàn tác.
 - **Sửa nhãn môn**: trong bảng **Môn**, bấm biểu tượng bút chì để đổi tên, đổi màu hoặc xóa nhãn cho mọi deadline đang dùng (có hoàn tác).
 - **Checklist việc nhỏ (`subTasks`)**: thêm danh sách bước nhỏ ngay trong form, xem huy hiệu tiến độ (`1/3`) + thanh tiến độ `3px` trên thẻ, bấm mở rộng và tick hoàn thành trực tiếp ngay trên thẻ.
@@ -62,7 +63,7 @@ Mở PowerShell tại thư mục gốc của repo và chạy:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 ```
 
-Lệnh trên sẽ biên dịch toàn bộ `22` file C# trong `src/` cùng icon `assets/app.ico` thành file thực thi duy nhất `DeadlineWidget.exe` (~250 KB). Nếu app đang chạy, script không tắt app; hãy thoát rồi mở lại để dùng bản mới.
+Lệnh trên sẽ biên dịch toàn bộ `23` file C# trong `src/` cùng icon `assets/app.ico` thành file thực thi duy nhất `DeadlineWidget.exe` (~250 KB). Nếu app đang chạy, script không tắt app; hãy thoát rồi mở lại để dùng bản mới.
 
 ### Khởi chạy & Tự khởi động cùng Windows
 - Chạy trực tiếp `DeadlineWidget.exe` (hoặc chạy ẩn qua `scripts\run.vbs`).
@@ -126,6 +127,7 @@ DeadlineWidget/
 │       └── Windows/
 │           ├── WidgetWindow.cs     # Cửa sổ chính: Tìm kiếm, Lọc, Sub-tasks, Focus Bar, Undo
 │           ├── SettingsPanel.cs    # Màn hình Cài đặt & quản lý GIF Pet 4 mức
+│           ├── CalendarWindow.cs       # Lịch tuần theo buổi, tích xong và dời việc
 │           ├── SubTaskAutoDatePopup.cs # Xem trước ngày đọc từ tên việc nhỏ
 │           ├── SubTaskDatePopup.cs     # Lịch chọn ngày giờ cho việc nhỏ
 │           └── ToastWindow.cs      # Popup thông báo xếp chồng không giới hạn

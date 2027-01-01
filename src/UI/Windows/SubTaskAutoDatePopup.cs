@@ -56,7 +56,7 @@ namespace DeadlineWidget.UI.Windows
             scroll.Resources[typeof(ScrollBar)] = UiControls.CreateSlimScrollBarStyle(p);
             sp.Children.Add(scroll);
 
-            var hint = MakeText("Không ghi giờ thì lấy: sáng 12:00, trưa 13:00, chiều 18:00, tối 22:00.", 10.5, p.TextMuted, FontWeights.Normal, new Thickness(2, 7, 2, 0));
+            var hint = MakeText("Không ghi giờ thì lấy: sáng 8:00–12:00, trưa 11:30–13:00, chiều 14:00–18:00, tối 19:00–22:00.", 10.5, p.TextMuted, FontWeights.Normal, new Thickness(2, 7, 2, 0));
             hint.TextWrapping = TextWrapping.Wrap;
             sp.Children.Add(hint);
 
@@ -70,7 +70,7 @@ namespace DeadlineWidget.UI.Windows
 
             Child = new Border
             {
-                Width = 310,
+                Width = 330,
                 Margin = new Thickness(10, 4, 10, 14),
                 Padding = new Thickness(10),
                 CornerRadius = new CornerRadius(10),
@@ -177,7 +177,7 @@ namespace DeadlineWidget.UI.Windows
             Grid.SetColumn(name, 1);
             grid.Children.Add(name);
 
-            var date = MakeText(g.Due.ToString("dd/MM/yyyy · HH:mm", CultureInfo.InvariantCulture), 11,
+            var date = MakeText(g.Due.ToString("dd/MM/yy · ", CultureInfo.InvariantCulture) + (string.IsNullOrEmpty(g.Start) ? "" : g.Start + "–") + g.Due.ToString("HH:mm", CultureInfo.InvariantCulture), 11,
                 on ? _p.Primary : _p.TextMuted, FontWeights.Medium, new Thickness(8, 0, 0, 0));
             Grid.SetColumn(date, 2);
             grid.Children.Add(date);
